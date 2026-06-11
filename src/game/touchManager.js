@@ -323,6 +323,9 @@ export class TouchManager {
   _handleTouchEnd(e) {
     e.preventDefault();
 
+    const endedTouchIds = [];
+    let lastEndedPoint = null;
+
     for (const touch of e.changedTouches) {
       const existing = this.touches.get(touch.identifier);
       if (existing) {
@@ -339,6 +342,8 @@ export class TouchManager {
           this.onTap({ x: canvasPoint.x, y: canvasPoint.y });
         }
 
+        lastEndedPoint = this._getTouchPoint(touch);
+        endedTouchIds.push(touch.identifier);
         this.touches.delete(touch.identifier);
       }
     }
@@ -346,19 +351,19 @@ export class TouchManager {
     const remainingTouches = this.touches.size;
 
     if (this.gestureLocked && remainingTouches === 0) {
-      const lastTouch = e.changedTouches[e.changedTouches.length - 1];
-      const point = this._getTouchPoint(lastTouch);
-      const canvasPoint = this.getCanvasPoint(point.x, point.y);
+      const canvasPoint = lastEndedPoint
+        ? this.getCanvasPoint(lastEndedPoint.x, lastEndedPoint.y)
+        : { x: 0, y: 0 };
 
       switch (this.currentGesture) {
         case GestureType.DRAG:
-          this.onDragEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget });
+          this.onDragEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: false });
           break;
         case GestureType.ROTATE:
-          this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget });
+          this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: false });
           break;
         case GestureType.PINCH:
-          this.onPinchEnd({ x: canvasPoint.x, y: canvasPoint.y });
+          this.onPinchEnd({ x: canvasPoint.x, y: canvasPoint.y, cancelled: false });
           break;
       }
 
@@ -366,17 +371,44 @@ export class TouchManager {
     } else if (remainingTouches === 0) {
       this._resetState();
     } else if (remainingTouches === 1 && this.gestureLocked) {
-      const [touch] = this.touches.values();
-      touch.startX = touch.lastX;
-      touch.startY = touch.lastY;
-      touch.startClientX = touch.lastClientX;
-      touch.startClientY = touch.lastClientY;
-      touch.startTime = Date.now();
-
       if (this.currentGesture === GestureType.ROTATE || this.currentGesture === GestureType.PINCH) {
+        const [remainingTouch] = this.touches.values();
+        const canvasPoint = this.getCanvasPoint(remainingTouch.lastX, remainingTouch.lastY);
+
+        if (this.currentGesture === GestureType.ROTATE) {
+          this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: false });
+        } else if (this.currentGesture === GestureType.PINCH) {
+          this.onPinchEnd({ x: canvasPoint.x, y: canvasPoint.y, cancelled: false });
+        }
+
+        remainingTouch.startX = remainingTouch.lastX;
+        remainingTouch.startY = remainingTouch.lastY;
+        remainingTouch.startClientX = remainingTouch.lastClientX;
+        remainingTouch.startClientY = remainingTouch.lastClientY;
+        remainingTouch.startTime = Date.now();
+
+        this.gestureStartPos = { x: remainingTouch.startX, y: remainingTouch.startY };
+        this.gestureStartTime = remainingTouch.startTime;
         this.currentGesture = GestureType.NONE;
         this.gestureLocked = false;
         this.dragTarget = null;
+        this.initialPinchDistance = 0;
+        this.initialPinchAngle = 0;
+        this.initialRotation = 0;
+        this.initialScale = 1;
+
+        this.longPressTimer = setTimeout(() => {
+          if (this.currentGesture === GestureType.NONE && this.touches.size === 1) {
+            const canvasPt = this.getCanvasPoint(remainingTouch.startX, remainingTouch.startY);
+            const target = this.hitTest(canvasPt.x, canvasPt.y);
+            if (target) {
+              this.currentGesture = GestureType.DRAG;
+              this.gestureLocked = true;
+              this.dragTarget = target;
+              this.onDragStart({ x: canvasPt.x, y: canvasPt.y, target });
+            }
+          }
+        }, LONG_PRESS_TIMEOUT);
       }
     }
   }
@@ -385,20 +417,41 @@ export class TouchManager {
     e.preventDefault();
 
     if (this.gestureLocked) {
+      const lastTouch = this.touches.values().next().value;
+      const canvasPoint = lastTouch
+        ? this.getCanvasPoint(lastTouch.lastX, lastTouch.lastY)
+        : { x: 0, y: 0 };
+
       switch (this.currentGesture) {
         case GestureType.DRAG:
-          this.onDragEnd({ x: 0, y: 0, target: this.dragTarget, cancelled: true });
+          this.onDragEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: true });
           break;
         case GestureType.ROTATE:
-          this.onRotateEnd({ x: 0, y: 0, target: this.dragTarget, cancelled: true });
+          this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: true });
           break;
         case GestureType.PINCH:
-          this.onPinchEnd({ x: 0, y: 0, cancelled: true });
+          this.onPinchEnd({ x: canvasPoint.x, y: canvasPoint.y, cancelled: true });
           break;
       }
     }
 
     this._resetState();
+  }
+
+  updateOptions(options = {}) {
+    if (options.onTap !== undefined) this.onTap = options.onTap;
+    if (options.onDragStart !== undefined) this.onDragStart = options.onDragStart;
+    if (options.onDragMove !== undefined) this.onDragMove = options.onDragMove;
+    if (options.onDragEnd !== undefined) this.onDragEnd = options.onDragEnd;
+    if (options.onRotateStart !== undefined) this.onRotateStart = options.onRotateStart;
+    if (options.onRotateMove !== undefined) this.onRotateMove = options.onRotateMove;
+    if (options.onRotateEnd !== undefined) this.onRotateEnd = options.onRotateEnd;
+    if (options.onPinchStart !== undefined) this.onPinchStart = options.onPinchStart;
+    if (options.onPinchMove !== undefined) this.onPinchMove = options.onPinchMove;
+    if (options.onPinchEnd !== undefined) this.onPinchEnd = options.onPinchEnd;
+    if (options.onUndo !== undefined) this.onUndo = options.onUndo;
+    if (options.getCanvasPoint !== undefined) this.getCanvasPoint = options.getCanvasPoint;
+    if (options.hitTest !== undefined) this.hitTest = options.hitTest;
   }
 
   getCurrentGesture() {
@@ -407,6 +460,10 @@ export class TouchManager {
 
   isGestureActive() {
     return this.gestureLocked;
+  }
+
+  isIdle() {
+    return !this.gestureLocked && this.touches.size === 0;
   }
 }
 
