@@ -1,8 +1,10 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { LEVELS, getLevelProgress, saveLevelProgress } from './game/levels'
 import { simulate } from './game/engine'
-import { renderGame } from './game/renderer'
+import { renderGame, screenToCanvas } from './game/renderer'
 import { useGameLoop } from './hooks/useGameLoop'
+import { TouchManager, SCALE_MIN, SCALE_MAX } from './game/touchManager'
+import { clamp } from './game/utils'
 import StartScreen from './components/StartScreen'
 import LevelSelect from './components/LevelSelect'
 import Toolbar from './components/Toolbar'
@@ -19,11 +21,56 @@ function App() {
   const [won, setWon] = useState(false)
   const [showHint, setShowHint] = useState(false)
   const [progress, setProgress] = useState(getLevelProgress())
+  const [viewTransform, setViewTransform] = useState({ scale: 1, offsetX: 0, offsetY: 0 })
+  const [undoHistory, setUndoHistory] = useState([])
+  const [isDragging, setIsDragging] = useState(false)
 
   const canvasRef = useRef(null)
   const timeRef = useRef(0)
+  const touchManagerRef = useRef(null)
+  const dragStartRef = useRef(null)
+  const panStartRef = useRef(null)
+  const pendingPlacedRef = useRef(null)
 
   const level = LEVELS.find(l => l.id === levelId) || LEVELS[0]
+
+  const saveToHistory = useCallback((newPlacedObjects) => {
+    setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjects))].slice(-50))
+    setPlacedObjects(newPlacedObjects)
+  }, [placedObjects])
+
+  const handleUndo = useCallback(() => {
+    if (undoHistory.length === 0) return
+    setUndoHistory(prev => {
+      const newHistory = [...prev]
+      const lastState = newHistory.pop()
+      setPlacedObjects(lastState)
+      return newHistory
+    })
+    setSelectedObjectId(null)
+  }, [undoHistory])
+
+  const getCanvasPoint = useCallback((x, y) => {
+    return {
+      x: (x - viewTransform.offsetX) / viewTransform.scale,
+      y: (y - viewTransform.offsetY) / viewTransform.scale,
+    }
+  }, [viewTransform])
+
+  const hitTest = useCallback((x, y) => {
+    const allObjs = [
+      ...placedObjects,
+      ...(level.fixedMirrors || []),
+      ...(level.fixedPrisms || []),
+      ...(level.fixedSplitters || []),
+      ...(level.fixedFilters || []),
+      ...(level.fixedPortals || []),
+    ]
+    return allObjs.find(obj => {
+      const dist = Math.sqrt((obj.x - x) ** 2 + (obj.y - y) ** 2)
+      return dist < 30
+    }) || null
+  }, [placedObjects, level])
 
   // Simulate ray tracing whenever level or placed objects change
   useEffect(() => {
@@ -53,21 +100,21 @@ function App() {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
-    renderGame(ctx, level, placedObjects, rayPaths, selectedObjectId, time)
-  }, [screen, level, placedObjects, rayPaths, selectedObjectId]))
+    renderGame(ctx, level, placedObjects, rayPaths, selectedObjectId, time, viewTransform)
+  }, [screen, level, placedObjects, rayPaths, selectedObjectId, viewTransform]))
 
   const handleCanvasClick = useCallback((e) => {
-    if (won) return
+    if (won || isDragging) return
     const canvas = canvasRef.current
     if (!canvas) return
     const rect = canvas.getBoundingClientRect()
-    const x = (e.clientX - rect.left) * (canvas.width / rect.width)
-    const y = (e.clientY - rect.top) * (canvas.height / rect.height)
-    const point = { x, y }
+    const screenX = (e.clientX - rect.left) * (canvas.width / rect.width)
+    const screenY = (e.clientY - rect.top) * (canvas.height / rect.height)
+    const point = getCanvasPoint(screenX, screenY)
 
     // Check if clicked on an existing placed object
     const clickedObj = placedObjects.find(obj => {
-      const dist = Math.sqrt((obj.x - x) ** 2 + (obj.y - y) ** 2)
+      const dist = Math.sqrt((obj.x - point.x) ** 2 + (obj.y - point.y) ** 2)
       return dist < 30
     })
 
@@ -86,7 +133,7 @@ function App() {
       ...(level.fixedPortals || []),
     ]
     const clickedFixed = allFixed.find(obj => {
-      const dist = Math.sqrt((obj.x - x) ** 2 + (obj.y - y) ** 2)
+      const dist = Math.sqrt((obj.x - point.x) ** 2 + (obj.y - point.y) ** 2)
       return dist < 30
     })
 
@@ -107,49 +154,263 @@ function App() {
       const newObj = {
         id: `placed_${selectedTool}_${Date.now()}`,
         type: selectedTool,
+        x: point.x,
+        y: point.y,
+        angle: 0,
+        filterColor: invItem.filterColor,
+        length: 80,
+      }
+      saveToHistory([...placedObjects, newObj])
+      setSelectedObjectId(newObj.id)
+    } else {
+      setSelectedObjectId(null)
+    }
+  }, [won, isDragging, canvasRef, placedObjects, level, selectedTool, getCanvasPoint, saveToHistory])
+
+  const handleTap = useCallback(({ x, y }) => {
+    if (won) return
+
+    const clickedObj = hitTest(x, y)
+    if (clickedObj) {
+      setSelectedObjectId(clickedObj.id)
+      setSelectedTool(null)
+      return
+    }
+
+    if (selectedTool) {
+      const invItem = (level.inventory || []).find(i => i.type === selectedTool)
+      if (!invItem) return
+
+      const placedCount = placedObjects.filter(o => o.type === selectedTool).length
+      if (placedCount >= invItem.count) return
+
+      const newObj = {
+        id: `placed_${selectedTool}_${Date.now()}`,
+        type: selectedTool,
         x,
         y,
         angle: 0,
         filterColor: invItem.filterColor,
         length: 80,
       }
-      setPlacedObjects(prev => [...prev, newObj])
+      saveToHistory([...placedObjects, newObj])
       setSelectedObjectId(newObj.id)
     } else {
       setSelectedObjectId(null)
     }
-  }, [won, canvasRef, placedObjects, level, selectedTool])
+  }, [won, selectedTool, level, placedObjects, hitTest, saveToHistory])
+
+  const handleDragStart = useCallback(({ x, y, target, isPan }) => {
+    if (won) return
+    setIsDragging(true)
+
+    if (isPan) {
+      panStartRef.current = {
+        x,
+        y,
+        offsetX: viewTransform.offsetX,
+        offsetY: viewTransform.offsetY,
+      }
+    } else if (target) {
+      const isPlaced = placedObjects.some(o => o.id === target.id)
+      if (isPlaced) {
+        setSelectedObjectId(target.id)
+        setSelectedTool(null)
+        dragStartRef.current = {
+          targetId: target.id,
+          startX: target.x,
+          startY: target.y,
+          touchStartX: x,
+          touchStartY: y,
+        }
+        pendingPlacedRef.current = JSON.parse(JSON.stringify(placedObjects))
+      }
+    }
+  }, [won, viewTransform, placedObjects])
+
+  const handleDragMove = useCallback(({ x, y, dx, dy, target, isPan }) => {
+    if (!isDragging) return
+
+    if (isPan && panStartRef.current) {
+      setViewTransform(prev => ({
+        ...prev,
+        offsetX: panStartRef.current.offsetX + (x - panStartRef.current.x) * prev.scale,
+        offsetY: panStartRef.current.offsetY + (y - panStartRef.current.y) * prev.scale,
+      }))
+    } else if (dragStartRef.current && pendingPlacedRef.current) {
+      const targetId = dragStartRef.current.targetId
+      const deltaX = x - dragStartRef.current.touchStartX
+      const deltaY = y - dragStartRef.current.touchStartY
+      const newPlaced = pendingPlacedRef.current.map(obj => {
+        if (obj.id === targetId) {
+          return {
+            ...obj,
+            x: dragStartRef.current.startX + deltaX,
+            y: dragStartRef.current.startY + deltaY,
+          }
+        }
+        return obj
+      })
+      setPlacedObjects(newPlaced)
+    }
+  }, [isDragging])
+
+  const handleDragEnd = useCallback(({ target, cancelled }) => {
+    setIsDragging(false)
+
+    if (cancelled && pendingPlacedRef.current) {
+      setPlacedObjects(pendingPlacedRef.current)
+    } else if (dragStartRef.current && !cancelled) {
+      saveToHistory(placedObjects)
+    }
+
+    dragStartRef.current = null
+    panStartRef.current = null
+    pendingPlacedRef.current = null
+  }, [placedObjects, saveToHistory])
+
+  const handleRotateStart = useCallback(({ x, y, target }) => {
+    if (won) return
+    if (target) {
+      const isPlaced = placedObjects.some(o => o.id === target.id)
+      if (isPlaced) {
+        setSelectedObjectId(target.id)
+        setSelectedTool(null)
+        dragStartRef.current = {
+          targetId: target.id,
+          startAngle: target.angle,
+        }
+        pendingPlacedRef.current = JSON.parse(JSON.stringify(placedObjects))
+        setIsDragging(true)
+      }
+    }
+  }, [won, placedObjects])
+
+  const handleRotateMove = useCallback(({ deltaAngle, target }) => {
+    if (!dragStartRef.current || !pendingPlacedRef.current) return
+
+    const targetId = dragStartRef.current.targetId
+    const newPlaced = pendingPlacedRef.current.map(obj => {
+      if (obj.id === targetId) {
+        return {
+          ...obj,
+          angle: obj.angle + deltaAngle,
+        }
+      }
+      return obj
+    })
+    setPlacedObjects(newPlaced)
+  }, [])
+
+  const handleRotateEnd = useCallback(({ cancelled }) => {
+    if (cancelled && pendingPlacedRef.current) {
+      setPlacedObjects(pendingPlacedRef.current)
+    } else if (dragStartRef.current && !cancelled) {
+      saveToHistory(placedObjects)
+    }
+    setIsDragging(false)
+    dragStartRef.current = null
+    pendingPlacedRef.current = null
+  }, [placedObjects, saveToHistory])
+
+  const handlePinchStart = useCallback(({ x, y, scale }) => {
+    panStartRef.current = {
+      x,
+      y,
+      offsetX: viewTransform.offsetX,
+      offsetY: viewTransform.offsetY,
+      scale: viewTransform.scale,
+    }
+  }, [viewTransform])
+
+  const handlePinchMove = useCallback(({ x, y, deltaScale }) => {
+    if (!panStartRef.current) return
+
+    const newScale = clamp(panStartRef.current.scale + deltaScale, SCALE_MIN, SCALE_MAX)
+    const scaleChange = newScale / panStartRef.current.scale
+
+    setViewTransform(prev => ({
+      scale: newScale,
+      offsetX: x * newScale - x * panStartRef.current.scale + panStartRef.current.offsetX,
+      offsetY: y * newScale - y * panStartRef.current.scale + panStartRef.current.offsetY,
+    }))
+  }, [])
+
+  const handlePinchEnd = useCallback(({ cancelled }) => {
+    panStartRef.current = null
+  }, [])
 
   const handleRotate = useCallback(() => {
     if (!selectedObjectId) return
-    setPlacedObjects(prev => prev.map(obj => {
+    const newPlaced = placedObjects.map(obj => {
       if (obj.id === selectedObjectId) {
         return { ...obj, angle: obj.angle + Math.PI / 12 }
       }
       return obj
-    }))
-  }, [selectedObjectId])
+    })
+    saveToHistory(newPlaced)
+  }, [selectedObjectId, placedObjects, saveToHistory])
 
   const handleDelete = useCallback(() => {
     if (!selectedObjectId) return
-    setPlacedObjects(prev => prev.filter(obj => obj.id !== selectedObjectId))
+    const newPlaced = placedObjects.filter(obj => obj.id !== selectedObjectId)
+    saveToHistory(newPlaced)
     setSelectedObjectId(null)
-  }, [selectedObjectId])
+  }, [selectedObjectId, placedObjects, saveToHistory])
 
   const handleReset = useCallback(() => {
-    setPlacedObjects([])
+    saveToHistory([])
     setSelectedObjectId(null)
     setWon(false)
     setShowHint(false)
-    // Reset fixed object angles to original
-    // We don't have original angles stored, so we reload level
-    window.location.reload()
+    setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
+  }, [saveToHistory])
+
+  const handleResetView = useCallback(() => {
+    setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
   }, [])
+
+  // Initialize touch manager
+  useEffect(() => {
+    if (screen !== 'game') return
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const touchManager = new TouchManager({
+      getCanvasPoint: (x, y) => getCanvasPoint(x, y),
+      hitTest: (x, y) => hitTest(x, y),
+      onTap: handleTap,
+      onDragStart: handleDragStart,
+      onDragMove: handleDragMove,
+      onDragEnd: handleDragEnd,
+      onRotateStart: handleRotateStart,
+      onRotateMove: handleRotateMove,
+      onRotateEnd: handleRotateEnd,
+      onPinchStart: handlePinchStart,
+      onPinchMove: handlePinchMove,
+      onPinchEnd: handlePinchEnd,
+      onUndo: handleUndo,
+    })
+
+    touchManager.attach(canvas)
+    touchManagerRef.current = touchManager
+
+    return () => {
+      touchManager.detach()
+      touchManagerRef.current = null
+    }
+  }, [screen, getCanvasPoint, hitTest, handleTap, handleDragStart, handleDragMove, handleDragEnd,
+      handleRotateStart, handleRotateMove, handleRotateEnd, handlePinchStart, handlePinchMove,
+      handlePinchEnd, handleUndo])
 
   // Keyboard shortcuts
   useEffect(() => {
     if (screen !== 'game') return
     const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
+        e.preventDefault()
+        handleUndo()
+      }
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault()
         handleRotate()
@@ -165,10 +426,22 @@ function App() {
       if (e.key === 'h' || e.key === 'H') {
         setShowHint(prev => !prev)
       }
+      if (e.key === '0') {
+        e.preventDefault()
+        handleResetView()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [screen, handleRotate, handleDelete])
+  }, [screen, handleUndo, handleRotate, handleDelete, handleResetView])
+
+  // Reset view transform when level changes
+  useEffect(() => {
+    setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
+    setUndoHistory([])
+    setSelectedObjectId(null)
+    setSelectedTool(null)
+  }, [levelId])
 
   const startLevel = (id) => {
     setLevelId(id)
@@ -217,7 +490,7 @@ function App() {
             width={level.width}
             height={level.height}
             onClick={handleCanvasClick}
-            className="canvas-container cursor-crosshair max-w-full max-h-full"
+            className="canvas-container cursor-crosshair max-w-full max-h-full touch-none"
             style={{ aspectRatio: `${level.width}/${level.height}` }}
           />
 
@@ -228,6 +501,25 @@ function App() {
               </p>
             </div>
           )}
+
+          <div className="absolute bottom-4 left-4 flex gap-2">
+            <button
+              onClick={handleUndo}
+              disabled={undoHistory.length === 0}
+              className="px-3 py-2 bg-panel-bg border border-panel-border rounded-lg text-xs text-white hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition"
+            >
+              ↶ 撤销
+            </button>
+            <button
+              onClick={handleResetView}
+              className="px-3 py-2 bg-panel-bg border border-panel-border rounded-lg text-xs text-white hover:bg-gray-700 transition"
+            >
+              ⟳ 重置视图
+            </button>
+            <div className="px-3 py-2 bg-panel-bg border border-panel-border rounded-lg text-xs text-gray-400">
+              {Math.round(viewTransform.scale * 100)}%
+            </div>
+          </div>
 
           {won && (
             <div className="absolute inset-0 flex items-center justify-center bg-black/60 z-50">
@@ -257,7 +549,15 @@ function App() {
           {selectedObjectId && (
             <div className="absolute top-4 right-4 bg-panel-bg border border-panel-border rounded-lg p-3 text-xs text-gray-400">
               <p>选中物体</p>
-              <p className="text-white mt-1">按 R 旋转 | Delete 删除</p>
+              <p className="text-white mt-1">R 旋转 | Delete 删除</p>
+              <p className="text-gray-500 mt-1">触屏: 拖拽移动 | 双指旋转</p>
+            </div>
+          )}
+
+          {!selectedObjectId && !selectedTool && (
+            <div className="absolute bottom-20 left-1/2 -translate-x-1/2 text-xs text-gray-500 text-center pointer-events-none">
+              <p>单指拖拽: 移动画布 | 双指捏合: 缩放</p>
+              <p>向下滑动: 撤销操作 | 长按拖拽: 移动元件</p>
             </div>
           )}
         </div>

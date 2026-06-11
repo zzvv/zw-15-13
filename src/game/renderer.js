@@ -406,13 +406,20 @@ function drawBeam(ctx, path, time) {
   ctx.shadowBlur = 0;
 }
 
-export function renderGame(ctx, level, placedObjects, rayPaths, selectedId, time) {
+export function renderGame(ctx, level, placedObjects, rayPaths, selectedId, time, viewTransform = { scale: 1, offsetX: 0, offsetY: 0 }) {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
 
+  ctx.save();
+
+  if (viewTransform.scale !== 1 || viewTransform.offsetX !== 0 || viewTransform.offsetY !== 0) {
+    ctx.translate(viewTransform.offsetX, viewTransform.offsetY);
+    ctx.scale(viewTransform.scale, viewTransform.scale);
+  }
+
   // Clear
   ctx.fillStyle = '#0f0f1a';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(-viewTransform.offsetX / viewTransform.scale, -viewTransform.offsetY / viewTransform.scale, w / viewTransform.scale + 100, h / viewTransform.scale + 100);
 
   drawGrid(ctx, w, h);
 
@@ -483,4 +490,34 @@ export function renderGame(ctx, level, placedObjects, rayPaths, selectedId, time
       ctx.setLineDash([]);
     }
   }
+
+  ctx.restore();
+}
+
+export function screenToCanvas(screenX, screenY, canvas, viewTransform) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+
+  const canvasX = (screenX - rect.left) * scaleX;
+  const canvasY = (screenY - rect.top) * scaleY;
+
+  const worldX = (canvasX - viewTransform.offsetX) / viewTransform.scale;
+  const worldY = (canvasY - viewTransform.offsetY) / viewTransform.scale;
+
+  return { x: worldX, y: worldY };
+}
+
+export function canvasToScreen(worldX, worldY, canvas, viewTransform) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+
+  const canvasX = worldX * viewTransform.scale + viewTransform.offsetX;
+  const canvasY = worldY * viewTransform.scale + viewTransform.offsetY;
+
+  const screenX = canvasX / scaleX + rect.left;
+  const screenY = canvasY / scaleY + rect.top;
+
+  return { x: screenX, y: screenY };
 }
