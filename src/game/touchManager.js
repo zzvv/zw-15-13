@@ -357,7 +357,13 @@ export class TouchManager {
 
       switch (this.currentGesture) {
         case GestureType.DRAG:
-          this.onDragEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: false });
+          this.onDragEnd({
+            x: canvasPoint.x,
+            y: canvasPoint.y,
+            target: this.dragTarget,
+            cancelled: false,
+            isPan: !this.dragTarget,
+          });
           break;
         case GestureType.ROTATE:
           this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: false });
@@ -396,19 +402,30 @@ export class TouchManager {
         this.initialPinchAngle = 0;
         this.initialRotation = 0;
         this.initialScale = 1;
+        this._clearLongPressTimer();
 
         this.longPressTimer = setTimeout(() => {
           if (this.currentGesture === GestureType.NONE && this.touches.size === 1) {
             const canvasPt = this.getCanvasPoint(remainingTouch.startX, remainingTouch.startY);
             const target = this.hitTest(canvasPt.x, canvasPt.y);
             if (target) {
+              const isPlaced = true;
+              if (isPlaced) {
+                this.currentGesture = GestureType.DRAG;
+                this.gestureLocked = true;
+                this.dragTarget = target;
+                this.onDragStart({ x: canvasPt.x, y: canvasPt.y, target });
+              }
+            } else {
               this.currentGesture = GestureType.DRAG;
               this.gestureLocked = true;
-              this.dragTarget = target;
-              this.onDragStart({ x: canvasPt.x, y: canvasPt.y, target });
+              this.dragTarget = null;
+              const moveCanvasPoint = this.getCanvasPoint(remainingTouch.lastX, remainingTouch.lastY);
+              this.onDragStart({ x: moveCanvasPoint.x, y: moveCanvasPoint.y, target: null, isPan: true });
             }
           }
         }, LONG_PRESS_TIMEOUT);
+      } else if (this.currentGesture === GestureType.DRAG) {
       }
     }
   }
@@ -424,7 +441,13 @@ export class TouchManager {
 
       switch (this.currentGesture) {
         case GestureType.DRAG:
-          this.onDragEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: true });
+          this.onDragEnd({
+            x: canvasPoint.x,
+            y: canvasPoint.y,
+            target: this.dragTarget,
+            cancelled: true,
+            isPan: !this.dragTarget,
+          });
           break;
         case GestureType.ROTATE:
           this.onRotateEnd({ x: canvasPoint.x, y: canvasPoint.y, target: this.dragTarget, cancelled: true });

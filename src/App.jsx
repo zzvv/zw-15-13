@@ -242,7 +242,7 @@ function App() {
         offsetX: vt.offsetX,
         offsetY: vt.offsetY,
       }
-      pendingViewRef.current = null
+      pendingViewRef.current = { ...vt }
     } else if (target) {
       const isPlaced = placedObjectsRef.current.some(o => o.id === target.id)
       if (isPlaced) {
@@ -290,19 +290,31 @@ function App() {
     }
   }, [])
 
-  const handleDragEnd = useCallback(({ target, cancelled }) => {
-    if (cancelled && pendingPlacedRef.current) {
-      setPlacedObjects(pendingPlacedRef.current)
-    } else if (dragStartRef.current && !cancelled) {
-      setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
-    }
-
+  const clearAllGestureState = useCallback(() => {
     setIsDragging(false)
     dragStartRef.current = null
     panStartRef.current = null
     pendingPlacedRef.current = null
     pendingViewRef.current = null
   }, [])
+
+  const handleDragEnd = useCallback(({ target, cancelled, isPan }) => {
+    if (panStartRef.current && pendingViewRef.current) {
+      if (cancelled) {
+        setViewTransform({ ...pendingViewRef.current })
+      }
+    }
+
+    if (pendingPlacedRef.current && !panStartRef.current) {
+      if (cancelled) {
+        setPlacedObjects(JSON.parse(JSON.stringify(pendingPlacedRef.current)))
+      } else if (dragStartRef.current) {
+        setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+      }
+    }
+
+    clearAllGestureState()
+  }, [clearAllGestureState])
 
   const handleRotateStart = useCallback(({ x, y, target }) => {
     if (wonRef.current) return
@@ -314,6 +326,7 @@ function App() {
         dragStartRef.current = {
           targetId: target.id,
           startAngle: target.angle,
+          totalDelta: 0,
         }
         pendingPlacedRef.current = JSON.parse(JSON.stringify(placedObjectsRef.current))
         setIsDragging(true)
@@ -321,15 +334,18 @@ function App() {
     }
   }, [])
 
-  const handleRotateMove = useCallback(({ deltaAngle, target }) => {
+  const handleRotateMove = useCallback(({ deltaAngle, angle, target }) => {
     if (!dragStartRef.current || !pendingPlacedRef.current) return
 
+    dragStartRef.current.totalDelta = (dragStartRef.current.totalDelta || 0) + deltaAngle
+
     const targetId = dragStartRef.current.targetId
+    const startAngle = dragStartRef.current.startAngle
     const newPlaced = pendingPlacedRef.current.map(obj => {
       if (obj.id === targetId) {
         return {
           ...obj,
-          angle: obj.angle + deltaAngle,
+          angle: startAngle + dragStartRef.current.totalDelta,
         }
       }
       return obj
@@ -338,15 +354,15 @@ function App() {
   }, [])
 
   const handleRotateEnd = useCallback(({ cancelled }) => {
-    if (cancelled && pendingPlacedRef.current) {
-      setPlacedObjects(pendingPlacedRef.current)
-    } else if (dragStartRef.current && !cancelled) {
-      setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+    if (pendingPlacedRef.current) {
+      if (cancelled) {
+        setPlacedObjects(JSON.parse(JSON.stringify(pendingPlacedRef.current)))
+      } else if (dragStartRef.current) {
+        setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+      }
     }
-    setIsDragging(false)
-    dragStartRef.current = null
-    pendingPlacedRef.current = null
-  }, [])
+    clearAllGestureState()
+  }, [clearAllGestureState])
 
   const handlePinchStart = useCallback(({ x, y, scale }) => {
     const vt = viewTransformRef.current
@@ -356,6 +372,7 @@ function App() {
       offsetX: vt.offsetX,
       offsetY: vt.offsetY,
       scale: vt.scale,
+      initialPinchScale: scale,
     }
     pendingViewRef.current = { ...vt }
   }, [])
@@ -373,12 +390,13 @@ function App() {
   }, [])
 
   const handlePinchEnd = useCallback(({ cancelled }) => {
-    if (cancelled && pendingViewRef.current) {
-      setViewTransform(pendingViewRef.current)
+    if (pendingViewRef.current && panStartRef.current) {
+      if (cancelled) {
+        setViewTransform({ ...pendingViewRef.current })
+      }
     }
-    panStartRef.current = null
-    pendingViewRef.current = null
-  }, [])
+    clearAllGestureState()
+  }, [clearAllGestureState])
 
   const handleRotate = useCallback(() => {
     if (!selectedObjectId) return
@@ -410,26 +428,11 @@ function App() {
     setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
   }, [])
 
-  // Initialize touch manager - only create once when canvas is available
+  // Initialize touch manager - only create once when canvas is available, set callbacks immediately
   useEffect(() => {
     if (screen !== 'game') return
     const canvas = canvasRef.current
     if (!canvas) return
-
-    const touchManager = new TouchManager()
-    touchManager.attach(canvas)
-    touchManagerRef.current = touchManager
-
-    return () => {
-      touchManager.detach()
-      touchManagerRef.current = null
-    }
-  }, [screen])
-
-  // Update touch manager callbacks when dependencies change
-  useEffect(() => {
-    const tm = touchManagerRef.current
-    if (!tm) return
 
     const getCanvasPointLocal = (x, y) => {
       const vt = viewTransformRef.current
@@ -454,7 +457,7 @@ function App() {
       }) || null
     }
 
-    tm.updateOptions({
+    const touchManager = new TouchManager({
       getCanvasPoint: getCanvasPointLocal,
       hitTest: hitTestLocal,
       onTap: handleTap,
@@ -469,10 +472,16 @@ function App() {
       onPinchEnd: handlePinchEnd,
       onUndo: handleUndo,
     })
-  }, [handleTap, handleDragStart, handleDragMove, handleDragEnd,
+    touchManager.attach(canvas)
+    touchManagerRef.current = touchManager
+
+    return () => {
+      touchManager.detach()
+      touchManagerRef.current = null
+    }
+  }, [screen, level, handleTap, handleDragStart, handleDragMove, handleDragEnd,
       handleRotateStart, handleRotateMove, handleRotateEnd,
-      handlePinchStart, handlePinchMove, handlePinchEnd,
-      handleUndo, level])
+      handlePinchStart, handlePinchMove, handlePinchEnd, handleUndo])
 
   // Keyboard shortcuts
   useEffect(() => {
