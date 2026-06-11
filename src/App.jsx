@@ -48,10 +48,13 @@ function App() {
   useEffect(() => { undoHistoryRef.current = undoHistory; }, [undoHistory])
   useEffect(() => { isDraggingRef.current = isDragging; }, [isDragging])
 
-  const saveToHistory = useCallback((newPlacedObjects) => {
-    setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjects))].slice(-50))
-    setPlacedObjects(newPlacedObjects)
-  }, [placedObjects])
+  const pushUndoSnapshot = useCallback(() => {
+    const snapshot = {
+      placedObjects: JSON.parse(JSON.stringify(placedObjectsRef.current)),
+      viewTransform: { ...viewTransformRef.current },
+    }
+    setUndoHistory(prev => [...prev, snapshot].slice(-50))
+  }, [])
 
   const handleUndo = useCallback(() => {
     if (undoHistoryRef.current.length === 0) return
@@ -59,7 +62,12 @@ function App() {
       const newHistory = [...prev]
       const lastState = newHistory.pop()
       if (lastState) {
-        setPlacedObjects(lastState)
+        if (lastState.placedObjects) {
+          setPlacedObjects(lastState.placedObjects)
+        }
+        if (lastState.viewTransform) {
+          setViewTransform({ ...lastState.viewTransform })
+        }
       }
       return newHistory
     })
@@ -176,12 +184,17 @@ function App() {
         filterColor: invItem.filterColor,
         length: 80,
       }
-      saveToHistory([...placedObjects, newObj])
+      const snapshot = {
+        placedObjects: JSON.parse(JSON.stringify(placedObjects)),
+        viewTransform: { ...viewTransform },
+      }
+      setUndoHistory(prev => [...prev, snapshot].slice(-50))
+      setPlacedObjects([...placedObjects, newObj])
       setSelectedObjectId(newObj.id)
     } else {
       setSelectedObjectId(null)
     }
-  }, [won, isDragging, canvasRef, placedObjects, level, selectedTool, getCanvasPoint, saveToHistory])
+  }, [won, isDragging, canvasRef, placedObjects, level, selectedTool, getCanvasPoint, viewTransform])
 
   const handleTap = useCallback(({ x, y }) => {
     if (wonRef.current) return
@@ -222,7 +235,11 @@ function App() {
         filterColor: invItem.filterColor,
         length: 80,
       }
-      setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+      const snapshot = {
+        placedObjects: JSON.parse(JSON.stringify(placedObjectsRef.current)),
+        viewTransform: { ...viewTransformRef.current },
+      }
+      setUndoHistory(prev => [...prev, snapshot].slice(-50))
       setPlacedObjects([...placedObjectsRef.current, newObj])
       setSelectedObjectId(newObj.id)
     } else {
@@ -302,6 +319,12 @@ function App() {
     if (panStartRef.current && pendingViewRef.current) {
       if (cancelled) {
         setViewTransform({ ...pendingViewRef.current })
+      } else {
+        const snapshot = {
+          placedObjects: JSON.parse(JSON.stringify(placedObjectsRef.current)),
+          viewTransform: { ...pendingViewRef.current },
+        }
+        setUndoHistory(prev => [...prev, snapshot].slice(-50))
       }
     }
 
@@ -309,7 +332,11 @@ function App() {
       if (cancelled) {
         setPlacedObjects(JSON.parse(JSON.stringify(pendingPlacedRef.current)))
       } else if (dragStartRef.current) {
-        setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+        const snapshot = {
+          placedObjects: JSON.parse(JSON.stringify(pendingPlacedRef.current)),
+          viewTransform: { ...viewTransformRef.current },
+        }
+        setUndoHistory(prev => [...prev, snapshot].slice(-50))
       }
     }
 
@@ -358,7 +385,11 @@ function App() {
       if (cancelled) {
         setPlacedObjects(JSON.parse(JSON.stringify(pendingPlacedRef.current)))
       } else if (dragStartRef.current) {
-        setUndoHistory(prev => [...prev, JSON.parse(JSON.stringify(placedObjectsRef.current))].slice(-50))
+        const snapshot = {
+          placedObjects: JSON.parse(JSON.stringify(pendingPlacedRef.current)),
+          viewTransform: { ...viewTransformRef.current },
+        }
+        setUndoHistory(prev => [...prev, snapshot].slice(-50))
       }
     }
     clearAllGestureState()
@@ -393,6 +424,12 @@ function App() {
     if (pendingViewRef.current && panStartRef.current) {
       if (cancelled) {
         setViewTransform({ ...pendingViewRef.current })
+      } else {
+        const snapshot = {
+          placedObjects: JSON.parse(JSON.stringify(placedObjectsRef.current)),
+          viewTransform: { ...pendingViewRef.current },
+        }
+        setUndoHistory(prev => [...prev, snapshot].slice(-50))
       }
     }
     clearAllGestureState()
@@ -400,31 +437,51 @@ function App() {
 
   const handleRotate = useCallback(() => {
     if (!selectedObjectId) return
+    const snapshot = {
+      placedObjects: JSON.parse(JSON.stringify(placedObjects)),
+      viewTransform: { ...viewTransform },
+    }
+    setUndoHistory(prev => [...prev, snapshot].slice(-50))
     const newPlaced = placedObjects.map(obj => {
       if (obj.id === selectedObjectId) {
         return { ...obj, angle: obj.angle + Math.PI / 12 }
       }
       return obj
     })
-    saveToHistory(newPlaced)
-  }, [selectedObjectId, placedObjects, saveToHistory])
+    setPlacedObjects(newPlaced)
+  }, [selectedObjectId, placedObjects, viewTransform])
 
   const handleDelete = useCallback(() => {
     if (!selectedObjectId) return
+    const snapshot = {
+      placedObjects: JSON.parse(JSON.stringify(placedObjects)),
+      viewTransform: { ...viewTransform },
+    }
+    setUndoHistory(prev => [...prev, snapshot].slice(-50))
     const newPlaced = placedObjects.filter(obj => obj.id !== selectedObjectId)
-    saveToHistory(newPlaced)
+    setPlacedObjects(newPlaced)
     setSelectedObjectId(null)
-  }, [selectedObjectId, placedObjects, saveToHistory])
+  }, [selectedObjectId, placedObjects, viewTransform])
 
   const handleReset = useCallback(() => {
-    saveToHistory([])
+    const snapshot = {
+      placedObjects: JSON.parse(JSON.stringify(placedObjects)),
+      viewTransform: { ...viewTransform },
+    }
+    setUndoHistory(prev => [...prev, snapshot].slice(-50))
+    setPlacedObjects([])
     setSelectedObjectId(null)
     setWon(false)
     setShowHint(false)
     setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
-  }, [saveToHistory])
+  }, [placedObjects, viewTransform])
 
   const handleResetView = useCallback(() => {
+    const snapshot = {
+      placedObjects: JSON.parse(JSON.stringify(placedObjectsRef.current)),
+      viewTransform: { ...viewTransformRef.current },
+    }
+    setUndoHistory(prev => [...prev, snapshot].slice(-50))
     setViewTransform({ scale: 1, offsetX: 0, offsetY: 0 })
   }, [])
 
